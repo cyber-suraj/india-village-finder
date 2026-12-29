@@ -17,10 +17,12 @@ const down = { ok: false, status: 504 };
  * Load a template with a fetch that records each URL and answers from `reply`.
  * @param {string} file  Template file name.
  * @param {(url: string, call: number) => object} reply  Gets the URL and the call number from 1.
+ * @param {object} extra  Additional globals such as a fake clock.
  */
-function withFetch(file, reply) {
+function withFetch(file, reply, extra = {}) {
   const urls = [];
   const window = loadTemplate(file, {
+    ...extra,
     fetch: async (url) => {
       urls.push(url);
       return reply(url, urls.length);
@@ -278,6 +280,74 @@ describe("weather reply", () => {
     assert.equal(wx.current.windKmh, null);
     assert.equal(wx.current.tempC, 31.4);
     assert.deepEqual(plain(wx.days), [{ date: "2026-12-24", maxC: 31 }]);
+  });
+
+  it("refreshes weather after 30 minutes but shares a fresh result within the same grid cell", async () => {
+    const halfHour = 30 * 60 * 1000;
+    let now = 0;
+    const { window, urls } = withFetch(
+      "weather.js",
+      (_url, call) => ok({ current: { temperature_2m: 19 + call } }),
+      { Date: { now: () => now } }
+    );
+    const weather = window.VF_WEATHER;
+    assert.equal((await weather.fetch(17, 79)).current.tempC, 20);
+    now = halfHour - 1;
+    assert.equal((await weather.fetch(17.001, 79)).current.tempC, 20);
+    assert.equal(urls.length, 1);
+
+    now = halfHour;
+    assert.equal((await weather.fetch(17, 79)).current.tempC, 21);
+    assert.equal(urls.length, 2);
+    now += halfHour - 1;
+    assert.equal((await weather.fetch(17, 79)).current.tempC, 21);
+    now += 2 * 24 * 60 * 60 * 1000;
+    assert.equal((await weather.fetch(17, 79)).current.tempC, 22);
+    assert.equal(urls.length, 3);
+  });
+
+  it("shares an in-flight request and measures the age from its successful reply", async () => {
+    const halfHour = 30 * 60 * 1000;
+    let now = 0;
+    let finish;
+    const { window, urls } = withFetch(
+      "weather.js",
+      (_url, call) =>
+        call === 1
+          ? new Promise((resolve) => {
+              finish = resolve;
+            })
+          : ok({ current: { temperature_2m: 21 } }),
+      { Date: { now: () => now } }
+    );
+    const weather = window.VF_WEATHER;
+    const first = weather.fetch(17, 79);
+    now = halfHour;
+    const second = weather.fetch(17, 79);
+    assert.equal(first, second);
+    assert.equal(urls.length, 1);
+    finish(ok({ current: { temperature_2m: 20 } }));
+    await first;
+    now += halfHour - 1;
+    assert.equal((await weather.fetch(17, 79)).current.tempC, 20);
+    now++;
+    assert.equal((await weather.fetch(17, 79)).current.tempC, 21);
+    assert.equal(urls.length, 2);
+  });
+
+  it("retries an expired entry after the refresh request fails", async () => {
+    let now = 0;
+    const { window, urls } = withFetch(
+      "weather.js",
+      (_url, call) => (call === 2 ? down : ok({ current: { temperature_2m: 19 + call } })),
+      { Date: { now: () => now } }
+    );
+    const weather = window.VF_WEATHER;
+    assert.equal((await weather.fetch(17, 79)).current.tempC, 20);
+    now = 30 * 60 * 1000;
+    await assert.rejects(weather.fetch(17, 79), /HTTP 504/);
+    assert.equal((await weather.fetch(17, 79)).current.tempC, 22);
+    assert.equal(urls.length, 3);
   });
 
   it("does not cache a failed request or a reply without values", async () => {

@@ -10,8 +10,9 @@
    it out; view(wx) turns the data into display strings with "—" for those.
    A reply with nothing usable rejects, like a failed request.
 
-   Results are cached per ~1 km grid cell for the session, so re-opening the
-   same village (or a neighbouring one) doesn't refetch.
+   Results are cached per ~1 km grid cell for 30 minutes after a successful
+   reply. Re-opening the same village (or a neighbouring one) within that
+   time, or while a request is pending, does not refetch.
 
    Weather data by Open-Meteo.com (CC BY 4.0).
 
@@ -40,7 +41,8 @@ window.VF_WEATHER = (function () {
   "use strict";
 
   var ENDPOINT = "https://api.open-meteo.com/v1/forecast";
-  var cache = {}; // "lat,lng" (2dp ≈ 1 km) -> Promise
+  var cache = {}; // "lat,lng" (2dp ≈ 1 km) -> {promise, receivedAt}
+  var WEATHER_CACHE_MS = 30 * 60 * 1000;
   var WEATHER_TIMEOUT_MS = 10000; // cancel a request that never answers (#179)
 
   /**
@@ -163,7 +165,12 @@ window.VF_WEATHER = (function () {
    */
   function fetchWeather(lat, lng) {
     var key = lat.toFixed(2) + "," + lng.toFixed(2);
-    if (cache[key]) return cache[key];
+    var entry = cache[key];
+    if (entry) {
+      if (entry.receivedAt === null) return entry.promise; // request still pending
+      var age = Date.now() - entry.receivedAt;
+      if (age >= 0 && age < WEATHER_CACHE_MS) return entry.promise;
+    }
     var url =
       ENDPOINT +
       "?latitude=" +
@@ -174,7 +181,9 @@ window.VF_WEATHER = (function () {
       "&daily=temperature_2m_max,temperature_2m_min,precipitation_sum," +
       "precipitation_probability_max,weather_code" +
       "&timezone=Asia%2FKolkata&forecast_days=7";
-    cache[key] = window.VF_LOOKUP.fetchWithLimit(url, WEATHER_TIMEOUT_MS)
+    entry = { promise: null, receivedAt: null };
+    cache[key] = entry;
+    entry.promise = window.VF_LOOKUP.fetchWithLimit(url, WEATHER_TIMEOUT_MS)
       .then(function (j) {
         var c = j.current || {};
         var d = j.daily || {};
@@ -202,13 +211,14 @@ window.VF_WEATHER = (function () {
       .then(function (wx) {
         var v = view(wx);
         if (!v.now && !v.days.length) throw new Error("No weather values in the reply");
+        entry.receivedAt = Date.now();
         return wx;
       })
       .catch(function (e) {
         delete cache[key]; // don't cache failures — allow retry
         throw e;
       });
-    return cache[key];
+    return entry.promise;
   }
 
   return { fetch: fetchWeather, describe: describe, view: view };

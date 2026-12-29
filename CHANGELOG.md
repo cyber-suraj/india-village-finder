@@ -18,6 +18,10 @@ release attaches downloadable datasets; see [Releases][releases].
 
 ### Fixed
 
+- **Reopening the weather panel could show yesterday’s conditions as current**
+  (#236). Successful forecasts now expire after 30 minutes; nearby villages
+  still share fresh results, pending requests are shared, and failures can retry.
+
 - **The map legend showed impossible ranges such as "19–18"** (#233). In 16
   districts two colour limits are equal, which leaves a class with no mandals.
   The legend now skips that class; the other rows keep their colours.
